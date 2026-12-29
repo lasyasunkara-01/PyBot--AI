@@ -52,18 +52,22 @@ if question:
     with st.chat_message("assistant"):
         with st.spinner("PyBot is thinking..."):
             try:
-                response = client.models.generate_content(
+                 def generate_response():
+                     stream = client.models.generate_content_stream(
                     model="gemini-3.5-flash",
                     contents=conversation
-                )
+                      )
+                     for chunk in stream:
+                         if chunk.text:
+                             yield chunk.text
+                             
 
-                answer = response.text
-                st.markdown(answer)
+                answer = st.write_stream(generate_response())
 
                 st.session_state.messages.append({
                     "role": "assistant",
                     "content": answer
                 })
 
-            except Exception:
-                st.error("Sorry, something went wrong.")
+            except Exception as e:
+                st.error(f"Sorry, something went wrong.{e}")
