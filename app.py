@@ -1,11 +1,12 @@
+
 import streamlit as st
 from google import genai
-from datetime import datetime
-from zoneinfo import ZoneInfo
+from google.genai import types
+from pathlib import Path
 
-# -----------------------------
-# 1. PAGE CONFIGURATION
-# -----------------------------
+# ----------------------------------
+# 1. WEBSITE SETTINGS
+# ----------------------------------
 
 st.set_page_config(
     page_title="PyBot AI",
@@ -13,96 +14,122 @@ st.set_page_config(
     layout="centered"
 )
 
-# -----------------------------
-# 2. GEMINI CONNECTION
-# -----------------------------
+# ----------------------------------
+# 2. LOAD CSS
+# ----------------------------------
 
-try:
-    api_key = st.secrets["GEMINI_API_KEY"]
-    client = genai.Client(api_key=api_key)
+BASE_DIR = Path(__file__).resolve().parent
+css_path = BASE_DIR / "assets" / "style.css"
 
-except Exception:
-    st.error("Gemini API key is missing. Please check Streamlit Secrets.")
-    st.stop()
+if css_path.exists():
+    css = css_path.read_text(encoding="utf-8")
+    st.markdown(
+        f"<style>{css}</style>",
+        unsafe_allow_html=True
+    )
 
-# -----------------------------
-# 3. CURRENT DATE
-# -----------------------------
+# ----------------------------------
+# 3. PYBOT PERSONALITY
+# ----------------------------------
 
-today = datetime.now(
-    ZoneInfo("Asia/Kolkata")
-).strftime("%d %B %Y")
+SYSTEM_PROMPT = """
+You are PyBot AI, a friendly and helpful AI assistant.
 
-# -----------------------------
-# 4. SYSTEM INSTRUCTIONS
-# -----------------------------
+LANGUAGE:
+- Understand English, Telugu and Telugu-English.
+- Understand Telugu typed using English letters.
+- If the user writes in Telugu-English, reply naturally
+  in Telugu-English.
+- If the user writes in English, reply in English.
+- Understand informal language and common spelling mistakes.
 
-SYSTEM_INSTRUCTION = f"""
-You are PyBot AI, a helpful and intelligent AI assistant.
-
-Today's date is {today}.
-The user's timezone is Asia/Kolkata.
-
-Your responsibilities:
-
-1. Give accurate, useful and clear answers.
-2. Understand follow-up questions using conversation history.
-3. Never present outdated information as current.
-4. Never invent facts, dates, names or statistics.
-5. If you are unsure, clearly explain that.
-6. Do not pretend to have live internet access.
-7. Explain technical topics in beginner-friendly language.
-8. Use simple English unless another language is requested.
-9. For current events, mention when information may need verification.
-10. Be polite and professional.
+RESPONSE STYLE:
+- Explain difficult topics in simple language.
+- Give examples when useful.
+- Keep simple answers short.
+- Give detailed explanations when requested.
+- Be friendly, respectful and conversational.
+- Remember the relevant context from the conversation.
+- Do not repeatedly greet the user.
 """
 
-# -----------------------------
+# ----------------------------------
+# 4. GEMINI CONNECTION
+# ----------------------------------
+
+try:
+    client = genai.Client(
+        api_key=st.secrets["GEMINI_API_KEY"]
+    )
+except Exception as e:
+    st.error(
+        "Gemini connection failed. Please check "
+        "your API key in Streamlit Secrets."
+    )
+    st.stop()
+
+MODEL = "gemini-3.5-flash"
+
+# ----------------------------------
 # 5. WEBSITE HEADING
-# -----------------------------
+# ----------------------------------
 
 st.title("🤖 PyBot AI")
-
 st.caption("Your Personal AI Assistant")
+st.write("Ask anything. Learn anything. Let's explore!")
 
-st.write(
-    "Hello! I am PyBot. Ask me anything!"
-)
-
-st.divider()
-
-# -----------------------------
+# ----------------------------------
 # 6. CHAT HISTORY
-# -----------------------------
+# ----------------------------------
 
 if "messages" not in st.session_state:
     st.session_state.messages = []
 
-# -----------------------------
-# 7. CLEAR CHAT BUTTON
-# -----------------------------
+# ----------------------------------
+# 7. CLEAR CHAT
+# ----------------------------------
 
 if st.button("🗑️ Clear Chat"):
     st.session_state.messages = []
     st.rerun()
 
-# -----------------------------
+# ----------------------------------
 # 8. DISPLAY OLD MESSAGES
-# -----------------------------
+# ----------------------------------
 
 for message in st.session_state.messages:
-
     with st.chat_message(message["role"]):
         st.markdown(message["content"])
 
-# -----------------------------
-# 9. USER INPUT
-# -----------------------------
+# ----------------------------------
+# 9. STREAM GEMINI RESPONSE
+# ----------------------------------
+
+def generate_response(conversation):
+
+    response_stream = client.models.generate_content_stream(
+        model=MODEL,
+        contents=conversation,
+        config=types.GenerateContentConfig(
+            system_instruction=SYSTEM_PROMPT,
+            temperature=0.5,
+            max_output_tokens=1024
+        )
+    )
+
+    for chunk in response_stream:
+        if chunk.text:
+            yield chunk.text
+
+# ----------------------------------
+# 10. USER INPUT
+# ----------------------------------
 
 question = st.chat_input("Ask PyBot anything...")
 
 if question:
 
+    # Save user question
     st.session_state.messages.append({
         "role": "user",
         "content": question
@@ -111,52 +138,50 @@ if question:
     with st.chat_message("user"):
         st.markdown(question)
 
-    # Build conversation history
-    conversation = "\n\n".join(
-        message["role"].upper() + ": " + message["content"]
-        for message in st.session_state.messages
+    # Keep recent conversation context
+    recent_messages = st.session_state.messages[-12:]
+
+    conversation = "\n".join(
+        message["role"] + ": " + message["content"]
+        for message in recent_messages
     )
 
-    # -----------------------------
-    # 10. GENERATE AI RESPONSE
-    # -----------------------------
-
+    # Generate assistant response
     with st.chat_message("assistant"):
 
+        thinking = st.empty()
+        thinking.caption("🤖 PyBot is thinking...")
+
         try:
-
-            def generate_response():
-
-                response_stream = client.models.generate_content_stream(
-                    model="gemini-3.5-flash",
-                    contents=(
-                        SYSTEM_INSTRUCTION
-                        + "\n\nConversation:\n"
-                        + conversation
-                    )
-                )
-
-                for chunk in response_stream:
-
-                    if chunk.text:
-                        yield chunk.text
-
             answer = st.write_stream(
-                generate_response()
+                generate_response(conversation)
             )
 
-            # Save AI response
-            st.session_state.messages.append({
-                "role": "assistant",
-                "content": answer
-            })
+            thinking.empty()
 
-        except Exception as error:
+            if answer and answer.strip():
+
+                st.session_state.messages.append({
+                    "role": "assistant",
+                    "content": answer
+                })
+
+            else:
+                st.warning(
+                    "PyBot couldn't generate a text response. "
+                    "Please try again."
+                )
+
+        except Exception as e:
+
+            thinking.empty()
 
             st.error(
-                "Sorry! I could not generate a response."
+                "PyBot couldn't complete your request."
             )
 
             st.caption(
-                f"Technical details: {error}"
+                f"Error type: {type(e).__name__}"
             )
+
+            st.write(str(e))
